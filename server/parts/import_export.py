@@ -488,23 +488,40 @@ def _shorts_import(s):
     return out if out["ch"] or out["kw"] or out["seen"] else None
 
 
-def _yt_import_fill(new_subs, ids, owner=None):
-    """After an import: fetch the new channels' feeds, names and pictures, and the titles of
-    videos that came as bare IDs (Invidious exports only list video IDs)."""
-    if new_subs:
-        yt_feed_refresh()
-    got = {}
-    for vid in ids:
-        try:
-            v = json.loads(_inv(f"/api/v1/videos/{vid}?fields=title,author,authorId,lengthSeconds,viewCount,published", 20))
-            m = _yt_meta({"id": vid, "title": v.get("title"), "author": v.get("author"), "authorId": v.get("authorId"),
-                          "len": v.get("lengthSeconds"), "views": v.get("viewCount"), "published": v.get("published")})
-            if m:
-                got[vid] = m
-        except Exception:
-            pass
-    if not got:
-        return
+# the titles of bare video IDs after an import: a few lookups at a time, each short, and a run that gets nothing
+# stops early (it used to ask one video at a time, and with lookups that never answered it ran for hours, silent)
+IMPORT_FILL_PAR = 8          # lookups at once
+IMPORT_FILL_TIMEOUT = 8      # seconds for one oEmbed request
+IMPORT_FILL_GIVEUP = 20      # when this many lookups have all failed, none answering, stop
+IMPORT_FILL_STALL = 60       # seconds with no lookup finishing at all: stop
+IMPORT_FILL_EVERY = 10       # seconds between progress lines
+
+
+def _yt_oembed(vid, timeout):
+    """YouTube's oEmbed for one video (title and channel name): one small request, no player."""
+    url = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote("https://www.youtube.com/watch?v=" + vid)
+    return json.loads(YT.open(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout).read())
+
+
+def _yt_fill_one(vid):
+    """A bare video ID's title and channel: oEmbed first, the engine when oEmbed can't say. None for a video
+    that's gone (deleted or private: oEmbed's 404 / 400); an exception when nothing could be asked."""
+    try:
+        o = _yt_oembed(vid, IMPORT_FILL_TIMEOUT)
+        if o and o.get("title"):
+            return _yt_meta({"id": vid, "title": o.get("title"), "author": o.get("author_name")})
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 404):
+            return None
+    except Exception:
+        pass
+    v = json.loads(_inv(f"/api/v1/videos/{vid}?fields=title,author,authorId,lengthSeconds,viewCount,published",
+                        IMPORT_FILL_TIMEOUT))
+    return _yt_meta({"id": vid, "title": v.get("title"), "author": v.get("author"), "authorId": v.get("authorId"),
+                     "len": v.get("lengthSeconds"), "views": v.get("viewCount"), "published": v.get("published")})
+
+
+def _yt_fill_save(owner, got):
     with yt_lock:
         d = _yt_load(owner)
         for lst in [d["hist"], d["wl"], d["likes"]] + [pl["items"] for pl in d["playlists"].values()]:
@@ -512,4 +529,78 @@ def _yt_import_fill(new_subs, ids, owner=None):
                 if x["id"] in got and not x.get("title"):
                     lst[i] = dict(x, **{k: v for k, v in got[x["id"]].items() if v})
         jsave(_ytlib_file(owner), d)
-    log("import", f"filled {len(got)}/{len(ids)} video titles", every=0)
+
+
+def _yt_import_fill(new_subs, ids, owner=None):
+    """After an import: fetch the new channels' feeds, names and pictures, and the titles of
+    videos that came as bare IDs (Invidious exports only list video IDs)."""
+    import queue
+    if new_subs:
+        yt_feed_refresh()
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return
+    todo, done = queue.Queue(), queue.Queue()
+    par = max(1, min(IMPORT_FILL_PAR, len(ids)))
+    first = max(1, IMPORT_FILL_GIVEUP)
+    for vid in ids[:first]:       # the rest only once one lookup has answered: a dead source costs `first` tries
+        todo.put(vid)
+    if len(ids) <= first:
+        for _ in range(par):
+            todo.put(None)
+
+    def work():
+        while True:
+            vid = todo.get()
+            if vid is None:
+                return
+            try:
+                done.put((vid, _yt_fill_one(vid), None))
+            except Exception as e:
+                done.put((vid, None, e))
+
+    for _ in range(par):
+        threading.Thread(target=work, daemon=True).start()     # daemon: a lookup that never answers holds nothing up
+    got, pending, n, failed, gone, why, fed = {}, {}, 0, 0, 0, "", False
+    last = time.time()
+    while n < len(ids):
+        try:
+            vid, m, err = done.get(timeout=IMPORT_FILL_STALL)
+        except queue.Empty:
+            why = "no lookup answered in %ds" % IMPORT_FILL_STALL
+            break
+        n += 1
+        if err is not None:
+            failed += 1
+        elif m is None:
+            gone += 1
+        else:
+            got[vid] = pending[vid] = m
+        if err is None and len(ids) > first and not fed:
+            fed = True
+            for v in ids[first:]:
+                todo.put(v)
+            for _ in range(par):
+                todo.put(None)
+        if failed == n and n >= min(first, len(ids)):
+            why = "the first %d lookups all failed (%s)" % (n, str(err)[:80])
+            break
+        if len(pending) >= 250:
+            _yt_fill_save(owner, pending)
+            pending = {}
+        if time.time() - last >= IMPORT_FILL_EVERY:
+            last = time.time()
+            log("import", f"titles: {n}/{len(ids)} looked up, {len(got)} found, {gone} gone, {failed} failed", every=0)
+    while True:                   # stopped early: nothing more for the lookups still out there to take
+        try:
+            todo.get_nowait()
+        except queue.Empty:
+            break
+    for _ in range(par):
+        todo.put(None)
+    if pending:
+        _yt_fill_save(owner, pending)
+    if why:
+        log("import", f"titles: giving up, {why}: filled {len(got)}/{len(ids)}", every=0)
+    else:
+        log("import", f"filled {len(got)}/{len(ids)} video titles ({gone} gone, {failed} failed)", every=0)
