@@ -1027,7 +1027,7 @@ Cũng hãy đặt tường lửa cho máy để các container chỉ chạm tớ
 | `TUBEHAUS_AUTH=accounts` | | Docker: một trang đăng nhập và một thư viện cho mỗi người (`HT_ACCOUNTS=1` trong bản cài thủ công); `TUBEHAUS_MAX_ACCOUNTS` đóng đăng ký |
 | `HT_OIDC_ISSUER`, `HT_OIDC_CLIENT_ID`, `HT_OIDC_CLIENT_SECRET` (`TUBEHAUS_OIDC_*`) | trống | với tài khoản: đăng nhập qua nhà cung cấp OpenID Connect của bạn; redirect URI `<HT_PUBLIC_URL>/api/p/auth/oidc/callback`. Lần đăng nhập đầu tiên tạo tài khoản, đặt tên theo claim `preferred_username` (`HT_OIDC_USER_CLAIM`) |
 | `HT_OIDC_NAME`, `HT_OIDC_ONLY`, `HT_OIDC_SCOPES` | `SSO`, `0`, `openid profile email` | tên của nút ("Continue with …"), `1` = không mật khẩu chút nào, các scope được yêu cầu |
-| `HT_PUBLIC_PROXIES` | `0` | các proxy có địa chỉ công khai ở trước của riêng bạn (chúng không phân biệt được với khách); xem [Bảo mật](#bảo-mật) |
+| `HT_PUBLIC_PROXIES` | `0` | các proxy có địa chỉ công khai ở trước của riêng bạn (chúng không phân biệt được với khách); chỉ khi tường lửa buộc mọi yêu cầu tới máy chủ đi qua chúng; xem [Bảo mật](#bảo-mật) |
 | `HT_MAX_BODY_MB` | `64` | body yêu cầu lớn nhất (nhập lịch sử YouTube) |
 | `HT_NAME`, `HT_LINKS` (`TUBEHAUS_NAME`, `TUBEHAUS_LINKS`) | trống | tên riêng của instance của bạn, và các liên kết menu bên thêm dưới dạng JSON `[{"name": "…", "url": "https://…"}]` (hoặc `/path`; một liên kết `.apk` sẽ tải xuống). Bất kỳ tên nào cũng có thể là một tên cho mỗi ngôn ngữ, `{"ko": "홈튜브", "en": "HomeTube"}`: khách thấy tên của họ, nếu không thì tiếng Anh |
 
@@ -1726,7 +1726,8 @@ máy chủ từ chối hoàn toàn các lệnh gọi thư viện, tải xuống 
 - **Địa chỉ của khách không thể bị bịa.** `X-Forwarded-For` chỉ được tin từ một reverse
   proxy trên cùng máy hoặc một mạng riêng, và nó được đọc từ cuối, nên một khách không thể
   vòng qua các giới hạn bằng cách viết một địa chỉ khác vào đó. Trong một bản cài thủ công với một proxy có
-  địa chỉ công khai ở trước của bạn và chuyển header qua, đặt `HT_PUBLIC_PROXIES` thành số lượng.
+  địa chỉ công khai ở trước của bạn và chuyển header qua, đặt `HT_PUBLIC_PROXIES` thành số lượng, và chỉ khi
+  tường lửa không cho ai đi vòng qua chúng: ai bỏ qua được một proxy đã đếm thì có thể tự chọn địa chỉ của mình.
 - **Yêu cầu có giới hạn:** body yêu cầu vượt quá `HT_MAX_BODY_MB` (64 MB) bị từ chối trước khi chúng được
   đọc, các kết nối không gửi gì trong 30 giây bị đóng, và `HT_RATE_PER_MIN` /
   `HT_MAX_VIEWERS` / `HT_MAX_CONNECTIONS` trần những gì một khách hoặc một đám đông có thể lấy.
