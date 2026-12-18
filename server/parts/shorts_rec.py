@@ -40,6 +40,7 @@ def _sh_load():
         d[k] = int(d[k]) if num(d.get(k)) else 0
     if not num(d.get("decayed")):
         d["decayed"] = time.time()
+    d["kw"] = {k: v for k, v in d["kw"].items() if not rec_topic_junk(k)}      # (rec_words: no verbs or filler)
     return d
 
 
@@ -150,6 +151,7 @@ def _rec_apply(d, x, now):
 
 
 def _rec_trim(d):
+    d["kw"] = {k: v for k, v in d["kw"].items() if not rec_topic_junk(k)}
     if len(d["seen"]) > 3000:
         for k in sorted(d["seen"], key=d["seen"].get)[:len(d["seen"]) - 3000]:
             del d["seen"][k]

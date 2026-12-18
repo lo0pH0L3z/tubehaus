@@ -1653,6 +1653,49 @@ class RecWords(unittest.TestCase):
         self.assertEqual(ts._rec_words("math\U0001d400bold"), ["math", "bold"])
 
 
+
+class RecTopics(unittest.TestCase):
+    """Only words that say what a video is about stay in the profile: no verbs, filler, hype or hashtag spam, in any
+    language the apps ship. Dropped when the profile is loaded and before it is written, whatever brought them."""
+
+    def setUp(self):
+        self.saved = (ts.ACCOUNTS, ts.GUESTS, ts.PUBLIC_MODE, getattr(ts._req, "user", None))
+        ts.ACCOUNTS, ts.GUESTS, ts.PUBLIC_MODE, ts._req.user = False, False, False, None
+        if os.path.exists(ts.SHORTS):
+            os.remove(ts.SHORTS)
+
+    def tearDown(self):
+        ts.ACCOUNTS, ts.GUESTS, ts.PUBLIC_MODE, ts._req.user = self.saved
+        if os.path.exists(ts.SHORTS):
+            os.remove(ts.SHORTS)
+
+    def test_junk(self):
+        for w in ("making", "tried", "gets", "got", "watching", "reacting", "explained", "literally", "insane",
+                  "craziest", "gonna", "everything", "today", "official", "pov", "2024", "1080p", "4k", "60fps",
+                  "s01e02", "fyp", "viralvideo", "minecraftshorts", "shortsfeed", "how to", "best of 2024",
+                  "vidéo", "und", "também", "видео", "için", "yang", "của", "영상", "진짜", "视频", "動画"):
+            self.assertTrue(ts.rec_topic_junk(w), w)
+
+    def test_topics(self):
+        for w in ("minecraft", "sourdough", "gaming", "cooking", "training", "speedrun", "viking", "speed", "ai",
+                  "car", "war", "travel", "cover", "beats", "90s", "3d", "4x4", "e3", "f1", "ps5", "shortcake",
+                  "asmr", "vlog", "dark souls", "true crime", "genre:music", "요리", "猫の日常", "école", "x", "ok"):
+            self.assertFalse(ts.rec_topic_junk(w), w)
+
+    def test_a_regular_video_learns_its_topics_not_its_verbs(self):
+        ts.jsave(ts.SHORTS, {"home": True, "homeAt": 1})
+        code, r = ts.rec_signal({"kind": "long", "id": "aaaaaaaaaaa", "authorId": "UC" + "c" * 22, "author": "Cat",
+                                 "title": "I Tried Making The Craziest Minecraft Castle EVER (Literally Insane) 4K",
+                                 "keywords": ["minecraft", "how to", "#fyp"], "watched": 900, "len": 1000})
+        self.assertEqual((code, r.get("applied")), (200, 1), r)
+        kw = ts.jload(ts.SHORTS, {})["kw"]                # never even written
+        self.assertEqual(set(kw), {"minecraft", "castle"})
+
+    def test_an_old_profile_loads_without_its_junk(self):
+        ts.jsave(ts.SHORTS, {"kw": {"minecraft": 4.0, "making": 3.5, "really": 3.0, "2024": 2.0, "how to": 1.5,
+                                    "genre:gaming": 2.0}})
+        self.assertEqual(set(ts._sh_load()["kw"]), {"minecraft", "genre:gaming"})
+
 class ShortsLibrary(unittest.TestCase):
     """Shorts come from the library of whoever asks: guests and public visitors never get the shared one
     (the first account took it over, the file stays), blocked channels and disliked Shorts never come."""
