@@ -45,9 +45,11 @@ def video_gone(d):
 
 def _eng_player(vid, tries):
     t0, first = time.time(), None
+    refused = gv_refused_clients(vid)         # (clients this video's streams turned away: the others first)
+    order = sorted(ENG_PLAYERS, key=lambda p: p[0]["clientName"] in refused)
     for attempt in range(tries):
         walled = True
-        for client, cid, ua in ENG_PLAYERS:
+        for client, cid, ua in order:
             try:
                 d = it_call("player", {"videoId": vid, "contentCheckOk": True, "racyCheckOk": True}, client, cid, ua, timeout=20)
             except EngError as e:
@@ -168,6 +170,13 @@ SABR_PREFER_TTL = 6 * 3600
 _sabr_prefer = {}      # video id -> until
 _gv_ids = {}           # googlevideo id= -> (video id, client, ts)
 _gv_lk = threading.Lock()
+# A 403 on a stream's very first byte usually means a wrong or expired address, which a reload fixes. But when the
+# fresh addresses of the next lookup (another expire=) are refused from the start too, the client itself is turned
+# away for this video and the reload only loops until the player gives up (error 1001 at 0:00): SABR then, and that
+# client asked last for this video.
+GV_START_WINDOW = 600
+_gv_start = {}         # (video id, client) -> {expire=: when it was refused from the start}
+_gv_refused = {}       # video id -> (clients refused, until)
 
 
 def gv_remember(vid, client, formats):
@@ -195,8 +204,10 @@ def gv_cut_off(url, rng):
     """a plain stream answered 403 past its start: SABR for that video from now on (for a while), and its cached
     answer dropped, so the player's reload (it reopens once at the same time on a 403) gets SABR addresses"""
     m = re.match(r"bytes=(\d+)", rng or "")
-    if SABR == "0" or not m or int(m.group(1)) == 0:
-        return None          # the whole stream refused: an expired or wrong-address URL, which a reload fixes as it is
+    if not m or int(m.group(1)) == 0:
+        return gv_refused_start(url)   # the whole stream refused: an expired or wrong-address URL, unless it repeats
+    if SABR == "0":
+        return None
     gid = _qarg(url, "id")
     # an address past its expire= time (a video left paused for hours) is refused anywhere in the file, and that
     # is no cut-off (#513): its cached answer is still dropped, so the reload gets fresh plain addresses
@@ -232,6 +243,60 @@ def gv_cut_off(url, rng):
         # a fresh one from the home page streams whole): a new identity for the next videos (at most twice in 6 h)
         threading.Thread(target=eng_reroll, daemon=True).start()
     return vid
+
+
+def gv_refused_start(url):
+    """A stream refused from its first byte: the reload fixes an expired or wrong address as it is. Refused again
+    for a second lookup of the same client (another expire=) within GV_START_WINDOW: that client is asked last for
+    the video, and with SABR on the video switches to it as for a cut-off. The video id when it switched, or None."""
+    expiry = _qarg(url, "expire")
+    now = time.time()
+    if expiry.isdigit() and int(expiry) <= now + 30:
+        return None
+    with _gv_lk:
+        hit = _gv_ids.get(_qarg(url, "id"))
+        if not hit or hit[1] == "WEB_SABR":
+            return None
+        vid, client = hit[0], hit[1]
+        seen = {e: t for e, t in _gv_start.get((vid, client), {}).items() if now - t < GV_START_WINDOW}
+        seen[expiry] = now
+        if len(seen) < 2:
+            _gv_start[(vid, client)] = seen
+            if len(_gv_start) > 2000:
+                for k in list(_gv_start)[:500]:
+                    del _gv_start[k]
+            return None
+        _gv_start.pop((vid, client), None)               # counted: the next two refusals count anew
+        old = _gv_refused.get(vid)
+        _gv_refused[vid] = ((old[0] if old and old[1] > now else frozenset()) | {client}, now + SABR_PREFER_TTL)
+        if len(_gv_refused) > 2000:
+            for k in list(_gv_refused)[:500]:
+                del _gv_refused[k]
+        switch = SABR != "0"
+        if switch:
+            _sabr_prefer[vid] = now + SABR_PREFER_TTL
+    with vid_lk:
+        for k in [k for k in vid_cache if k.split("?")[0] == "/api/v1/videos/" + vid]:
+            vid_cache.pop(k, None)
+    with hls_lk:
+        for k in [k for k in hls_cache if k[0] == vid]:
+            hls_cache.pop(k, None)
+    with eng_futs_lk:
+        for k in [k for k in eng_futs if k[0] == vid]:
+            eng_futs.pop(k, None)
+    log("engine", "video %s: %s stream refused from the start again (itag %s), %s" % (
+        vid, client, _qarg(url, "itag") or "?", "SABR from now on" if switch else "another client next"), every=0)
+    return vid if switch else None
+
+
+def gv_refused_clients(vid):
+    """The plain clients whose streams this video's start refused lately (asked last next time)."""
+    with _gv_lk:
+        r = _gv_refused.get(vid)
+        if r and r[1] < time.time():
+            del _gv_refused[vid]
+            r = None
+    return r[0] if r else frozenset()
 
 
 def eng_sabr(vid, hl="", gl="", retry=False):
